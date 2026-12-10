@@ -194,3 +194,18 @@ fn historical_helpers_use_independent_rpc_websocket_and_studio_ports() {
         assert!(!helper.contains("port + 1"));
     }
 }
+
+#[test]
+fn historical_helpers_read_the_owned_structured_provider_error() {
+    let node = include_str!("historical_fork.js");
+    let rust = include_str!("historical_fork.rs.txt");
+    for helper in [node, rust] {
+        assert!(helper.contains("SURFPOOL_HISTORICAL_ERROR_JSON"));
+        assert!(helper.contains("surfpool-historical-startup-error/v1"));
+        assert!(helper.contains("retryAfterSeconds"));
+        assert!(helper.contains("setting API_ALCHEMY"));
+    }
+    assert!(node.contains("failure.stack = failure.toString()"));
+    assert!(node.contains("new HistoricalForkError(code, message, value.details)"));
+    assert!(rust.contains("details: provider.get(\"details\").cloned()"));
+}

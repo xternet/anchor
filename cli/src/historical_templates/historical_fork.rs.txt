@@ -35,12 +35,16 @@ fn private_file(path: &Path) -> std::io::Result<File> {
 }
 
 const PLAN_SCHEMA: &str = "anchor-historical-plan/v1";
+const STARTUP_ERROR_SCHEMA: &str = "surfpool-historical-startup-error/v1";
+const OWN_KEY: &str = "selecting Alchemy in Anchor.toml and setting API_ALCHEMY";
+
 const SYSTEM_PROGRAM: &str = "11111111111111111111111111111111";
 
 #[derive(Debug)]
 pub struct HistoricalForkError {
     pub code: String,
     pub message: String,
+    pub details: Option<Value>,
 }
 
 impl fmt::Display for HistoricalForkError {
@@ -52,7 +56,7 @@ impl fmt::Display for HistoricalForkError {
 impl std::error::Error for HistoricalForkError {}
 
 fn error(code: &str, message: impl Into<String>) -> HistoricalForkError {
-    HistoricalForkError { code: code.into(), message: message.into() }
+    HistoricalForkError { code: code.into(), message: message.into(), details: None }
 }
 
 type Result<T> = std::result::Result<T, HistoricalForkError>;
@@ -173,6 +177,7 @@ impl HistoricalFork {
         let errors = output.try_clone().map_err(|e| error("RECORD", e.to_string()))?;
         let mut child = Command::new(&plan.program)
             .args(&args)
+            .env("SURFPOOL_HISTORICAL_ERROR_JSON", "1")
             .current_dir(&plan.cwd)
             .stdin(Stdio::null())
             .stdout(output)
@@ -207,7 +212,7 @@ impl HistoricalFork {
         if let Err(startup) = fork.ready(&sentinel, lamports, wait) {
             return Err(match fork.close() {
                 Ok(()) => startup,
-                Err(cleanup) => error(&startup.code, format!("{}; cleanup also failed: {cleanup}", startup.message)),
+                Err(cleanup) => HistoricalForkError { message: format!("{}; cleanup also failed: {cleanup}", startup.message), ..startup },
             });
         }
         Ok(fork)
@@ -240,6 +245,30 @@ impl HistoricalFork {
             Ok(text) => (text, String::new()),
             Err(e) => (String::new(), format!("; its log is unreadable: {e}")),
         };
+        if let Some(provider) = text.lines().rev().filter(|line| {
+            line.starts_with('{') && line.contains(STARTUP_ERROR_SCHEMA)
+        }).find_map(|line| serde_json::from_str::<Value>(line).ok().filter(|value| {
+            value["schema"] == STARTUP_ERROR_SCHEMA
+        })) {
+            if let (Some(code), Some(message)) = (provider["error"]["code"].as_str(), provider["error"]["message"].as_str()) {
+                let provider = &provider["error"];
+                let mut message = message.split_whitespace().collect::<Vec<_>>().join(" ")
+                    .replace("with --provider alchemy --key env:API_ALCHEMY", &format!("by {OWN_KEY}"))
+                    .replace("with --historical-provider alchemy --key env:API_ALCHEMY", &format!("by {OWN_KEY}"));
+                if let Some(delay) = provider["details"]["retryAfterSeconds"].as_u64() {
+                    if !message.contains(&format!("{delay} second")) {
+                        message = format!("{}. Retry in {delay} seconds.", message.trim_end_matches('.'));
+                    }
+                }
+                let txlab = provider.pointer("/details/providerFailure/providers").and_then(Value::as_array)
+                    .is_some_and(|providers| providers.iter().any(|entry| entry["kind"] == "txlab-historical"));
+                if (txlab || message.contains("TxLab")) && !message.contains(OWN_KEY) {
+                    message = format!("{}. Use your own Alchemy key by {OWN_KEY}.", message.trim_end_matches('.'));
+                }
+                return HistoricalForkError { code: code.to_owned(), message, details: provider.get("details").cloned() };
+            }
+            return error("PROTOCOL", "invalid Surfpool startup error");
+        }
         let typed = text.lines().rev().find_map(|line| {
             let rest = line.strip_prefix("Error: ")?;
             let (code, message) = rest.split_once(": ")?;

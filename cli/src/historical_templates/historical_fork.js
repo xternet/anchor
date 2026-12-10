@@ -14,13 +14,38 @@ const { join } = require("node:path");
 const anchor = require("@anchor-lang/core");
 
 const PLAN_SCHEMA = "anchor-historical-plan/v1";
+const STARTUP_ERROR_SCHEMA = "surfpool-historical-startup-error/v1";
+const OWN_KEY = "selecting Alchemy in Anchor.toml and setting API_ALCHEMY";
+
 const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 
 class HistoricalForkError extends Error {
-  constructor(code, message) {
+  constructor(code, message, details) {
     super(`${code}: ${message}`);
     this.code = code;
+    this.details = details;
   }
+}
+
+function providerError(value) {
+  const {code} = value;
+  let message = value.message.replace(/\s+/g, " ").trim()
+    .replace("with --provider alchemy --key env:API_ALCHEMY", `by ${OWN_KEY}`)
+    .replace("with --historical-provider alchemy --key env:API_ALCHEMY", `by ${OWN_KEY}`);
+  const retry = value.details?.retryAfterSeconds;
+  if (Number.isSafeInteger(retry) && retry >= 0 && !message.includes(`${retry} second`)) {
+    message = `${message.replace(/\.$/, "")}. Retry in ${retry} seconds.`;
+  }
+  const providers = value.details?.providerFailure?.providers;
+  const txlab = Array.isArray(providers) && providers.some(provider => provider?.kind === "txlab-historical");
+  if ((txlab || message.includes("TxLab")) && !message.includes(OWN_KEY)) {
+    message = `${message.replace(/\.$/, "")}. Use your own Alchemy key by ${OWN_KEY}.`;
+  }
+  const failure = new HistoricalForkError(code, message, value.details);
+  // A refused provider request is expected, not a bug in the test. Mocha and
+  // Jest can render the error without reporting the helper's stack frames.
+  failure.stack = failure.toString();
+  return failure;
 }
 
 function plan() {
@@ -89,7 +114,11 @@ class HistoricalFork {
     if (dataDir) args.push("--historical-data-dir", dataDir);
     const logPath = join(directory, "surfpool.log");
     const log = openSync(logPath, "ax", 0o600);
-    const child = spawn(launch.surfpool.program, args, { cwd: launch.surfpool.cwd, stdio: ["ignore", log, log] });
+    const child = spawn(launch.surfpool.program, args, {
+      cwd: launch.surfpool.cwd,
+      env: { ...process.env, SURFPOOL_HISTORICAL_ERROR_JSON: "1" },
+      stdio: ["ignore", log, log],
+    });
     closeSync(log);
     const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
     try {
@@ -167,14 +196,31 @@ class HistoricalFork {
   }
 
   /**
-   * Surfpool's typed startup failure (`Error: CODE: message`), or a generic exit.
+   * Read the owned child's structured startup failure, or fall back to older Surfpool logs.
    */
   #exitError(status) {
     let text = "";
     let unreadable = "";
     try { text = readFileSync(this.#logPath, "utf8"); } catch (error) { unreadable = `; its log is unreadable: ${error.message}`; }
+    for (const line of text.split(/\r?\n/).reverse()) {
+      if (!line.startsWith("{") || !line.includes(STARTUP_ERROR_SCHEMA)) continue;
+      try {
+        const value = JSON.parse(line);
+        if (value.schema === STARTUP_ERROR_SCHEMA && typeof value.error?.code === "string"
+            && typeof value.error?.message === "string") {
+          return providerError(value.error);
+        }
+      } catch (error) {
+        return new HistoricalForkError("PROTOCOL", `invalid Surfpool startup error: ${error.message}`);
+      }
+    }
     const typed = [...text.matchAll(/^Error: ([A-Z][A-Z0-9_]+): (.*)$/gm)].at(-1);
-    if (typed) return new HistoricalForkError(typed[1], `${typed[2]} (see ${this.#logPath})`);
+    if (typed) {
+      if (typed[1].startsWith("SOURCE_") || typed[1] === "RESOURCE_LIMITED") {
+        return providerError({code: typed[1], message: typed[2]});
+      }
+      return new HistoricalForkError(typed[1], `${typed[2]} (see ${this.#logPath})`);
+    }
     return new HistoricalForkError("EXITED", `surfpool exited during startup (${JSON.stringify(status)}); see ${this.#logPath}${unreadable}`);
   }
 

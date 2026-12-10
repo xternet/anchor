@@ -2,6 +2,7 @@ import type { AnchorProvider, web3 } from "@anchor-lang/core";
 
 export declare class HistoricalForkError extends Error {
   readonly code: string;
+  readonly details?: Readonly<Record<string, unknown>> | null;
 }
 
 export declare class HistoricalFork {
