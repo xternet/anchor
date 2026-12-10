@@ -117,21 +117,14 @@ pub struct HistoricalFork {
     pub after: String,
 }
 
-fn free_port(host: &str) -> Result<u16> {
-    TcpListener::bind((host, 0))
-        .and_then(|listener| listener.local_addr())
-        .map(|address| address.port())
-        .map_err(|e| error("PORTS", format!("no free port on {host}: {e}")))
-}
-
-fn free_port_pair(host: &str) -> Result<u16> {
-    for _ in 0..20 {
-        let port = free_port(host)?;
-        if port < u16::MAX && TcpListener::bind((host, port + 1)).is_ok() {
-            return Ok(port);
-        }
-    }
-    Err(error("PORTS", format!("no free RPC/WebSocket port pair on {host}")))
+fn free_ports(host: &str) -> Result<(u16, u16, u16)> {
+    let allocate = || -> std::io::Result<_> {
+        let rpc = TcpListener::bind((host, 0))?;
+        let ws = TcpListener::bind((host, 0))?;
+        let studio = TcpListener::bind((host, 0))?;
+        Ok((rpc.local_addr()?.port(), ws.local_addr()?.port(), studio.local_addr()?.port()))
+    };
+    allocate().map_err(|e| error("PORTS", format!("cannot allocate fork ports on {host}: {e}")))
 }
 
 /// A fresh startup sentinel address, not endpoint authentication.
@@ -166,16 +159,11 @@ impl HistoricalFork {
         private_file(&sentinel_file).and_then(|mut file| file.write_all(format!("{{\"{sentinel}\":{{\"lamports\":{lamports},\"owner\":\"{SYSTEM_PROGRAM}\",\"executable\":false,\"rentEpoch\":18446744073709551615,\"data\":\"\",\"parsedData\":null}}}}\n").as_bytes()))
             .map_err(|e| error("RECORD", e.to_string()))?;
         let host = plan.host.clone();
-        let port = free_port_pair(&host)?;
-        // Surfpool always serves its Studio/scenario endpoint, even with
-        // --no-studio: a private port.
-        let mut studio = free_port(&host)?;
-        while studio == port || studio == port + 1 {
-            studio = free_port(&host)?;
-        }
+        // Surfpool accepts separate ports. Do not require adjacent ephemeral ports.
+        let (port, ws_port, studio) = free_ports(&host)?;
         let mut args = plan.args.clone();
         args.extend(["--after", after, "--host", &host].map(str::to_owned));
-        args.extend(["--port".into(), port.to_string(), "--ws-port".into(), (port + 1).to_string(), "--studio-port".into(), studio.to_string()]);
+        args.extend(["--port".into(), port.to_string(), "--ws-port".into(), ws_port.to_string(), "--studio-port".into(), studio.to_string()]);
         args.extend(["--surfnet-id".into(), surfnet_id.clone(), "--snapshot".into(), sentinel_file.display().to_string()]);
         if let Some(dir) = data_dir {
             args.extend(["--historical-data-dir".into(), dir.display().to_string()]);
@@ -211,7 +199,7 @@ impl HistoricalFork {
             log,
             closed: false,
             url: format!("http://{host}:{port}"),
-            ws_url: format!("ws://{host}:{}", port + 1),
+            ws_url: format!("ws://{host}:{ws_port}"),
             surfnet_id,
             after: after.into(),
         };

@@ -35,30 +35,23 @@ function plan() {
   return value;
 }
 
-function freePort(host) {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, host, () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-}
-
-async function freePortPair(host) {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const port = await freePort(host);
-    if (port < 65535) {
-      const next = await new Promise((resolve) => {
-        const server = createServer();
-        server.once("error", () => resolve(false));
-        server.listen(port + 1, host, () => server.close(() => resolve(true)));
+async function freePorts(host) {
+  const listeners = [];
+  try {
+    for (let i = 0; i < 3; i++) {
+      const listener = createServer();
+      await new Promise((resolve, reject) => {
+        listener.once("error", reject);
+        listener.listen(0, host, resolve);
       });
-      if (next) return port;
+      listeners.push(listener);
     }
+    return listeners.map(listener => listener.address().port);
+  } catch (error) {
+    throw new HistoricalForkError("PORTS", `cannot allocate fork ports on ${host}: ${error.code ?? error.message}`);
+  } finally {
+    await Promise.all(listeners.map(listener => new Promise(resolve => listener.close(resolve))));
   }
-  throw new HistoricalForkError("PORTS", `no free RPC/WebSocket port pair on ${host}`);
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -88,15 +81,10 @@ class HistoricalFork {
     };
     const sentinelFile = join(directory, "sentinel.snapshot.json");
     writeFileSync(sentinelFile, `{"${sentinel.pubkey}":{"lamports":${sentinel.lamports},"owner":"${SYSTEM_PROGRAM}","executable":false,"rentEpoch":18446744073709551615,"data":"${sentinel.data}","parsedData":null}}\n`, { flag: "wx", mode: 0o600 });
-    const port = await freePortPair(host);
-    // Surfpool always serves its Studio/scenario HTTP endpoint, even with
-    // --no-studio: give each
-    // fork a private port so concurrent forks never share or expose another
-    // fork's server.
-    let studioPort = await freePort(host);
-    while (studioPort === port || studioPort === port + 1) studioPort = await freePort(host);
+    // Surfpool accepts separate ports. Do not require adjacent ephemeral ports.
+    const [port, wsPort, studioPort] = await freePorts(host);
     const args = [...launch.surfpool.args, "--after", after, "--host", host, "--port", String(port),
-      "--ws-port", String(port + 1), "--studio-port", String(studioPort), "--surfnet-id", surfnetId,
+      "--ws-port", String(wsPort), "--studio-port", String(studioPort), "--surfnet-id", surfnetId,
       "--snapshot", sentinelFile];
     if (dataDir) args.push("--historical-data-dir", dataDir);
     const logPath = join(directory, "surfpool.log");
@@ -120,7 +108,7 @@ class HistoricalFork {
       await exited;
       throw new HistoricalForkError("RECORD", `cannot record fork ${surfnetId} for cleanup: ${error.message}`);
     }
-    const fork = new HistoricalFork({ launch, child, exited, record, directory, host, port, surfnetId, after, logPath });
+    const fork = new HistoricalFork({ launch, child, exited, record, directory, host, port, wsPort, surfnetId, after, logPath });
     try {
       await fork.#ready(sentinel, startupTimeoutMs ?? launch.startupWaitMs);
     } catch (error) {
@@ -134,7 +122,7 @@ class HistoricalFork {
   #connectionFailures = [];
   #signer = anchor.web3.Keypair.generate();
 
-  constructor({ launch, child, exited, record, directory, host, port, surfnetId, after, logPath }) {
+  constructor({ launch, child, exited, record, directory, host, port, wsPort, surfnetId, after, logPath }) {
     this.#launch = launch;
     this.#child = child;
     this.#exited = exited;
@@ -142,7 +130,7 @@ class HistoricalFork {
     this.#logPath = logPath;
     this.directory = directory;
     this.url = `http://${host}:${port}`;
-    this.wsUrl = `ws://${host}:${port + 1}`;
+    this.wsUrl = `ws://${host}:${wsPort}`;
     this.surfnetId = surfnetId;
     this.after = after;
     this.pid = child.pid;

@@ -26,17 +26,25 @@ use {
 /// helpers.
 pub(crate) const PLAN_ENV: &str = "ANCHOR_HISTORICAL_PLAN";
 
-/// The Anchor.toml whose `[historical]` table holds provider settings, when
-/// opted in.
-pub(crate) fn config_path(config: &WithPath<Config>) -> Result<Option<PathBuf>> {
-    match &config.historical {
-        None => Ok(None),
-        Some(_) => config
-            .path()
-            .canonicalize()
-            .context("resolve historical provider config")
-            .map(Some),
+/// Preserve the historical-suite opt-in and send the CLI only its selected provider form.
+fn provider_args(config: &WithPath<Config>) -> Result<Option<Vec<String>>> {
+    let Some(table) = &config.historical else {
+        return Ok(None);
+    };
+    if table.get("provider").and_then(toml::Value::as_str) == Some("txlab") {
+        if table.len() != 1 {
+            bail!("the built-in txlab provider is keyless; keep only provider = \"txlab\" in [historical]");
+        }
+        return Ok(Some(vec!["--historical-provider".into(), "txlab".into()]));
     }
+    let path = config
+        .path()
+        .canonicalize()
+        .context("resolve historical provider config")?;
+    Ok(Some(vec![
+        "--historical-config".into(),
+        path.to_string_lossy().into_owned(),
+    ]))
 }
 
 /// The launch plan and registry used to reap forks after the test script exits.
@@ -72,7 +80,7 @@ pub(crate) fn prepare_suite(
     _skip_deploy: bool,
     detach: bool,
 ) -> Result<Option<SuitePlan>> {
-    let Some(provider_config) = config_path(cfg)? else {
+    let Some(provider) = provider_args(cfg)? else {
         return Ok(None);
     };
     if cfg!(windows) {
@@ -125,7 +133,7 @@ pub(crate) fn prepare_suite(
         root: &root,
         suite: &suite,
         args: plan::fixture_args(&normal)?,
-        provider_config: &provider_config,
+        provider,
         wallet: &cfg.provider.wallet.to_string(),
         idl_directory: &crate::target_dir()?.join("idl"),
         generated: &generated,

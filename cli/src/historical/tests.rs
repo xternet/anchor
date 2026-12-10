@@ -28,22 +28,22 @@ fn strings(values: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn only_opted_in_tests_receive_the_exact_anchor_config_path() {
+fn only_opted_in_tests_receive_the_exact_anchor_provider_args() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("Anchor.toml");
     let historical = || Config {
         historical: Some(toml::from_str("provider = 'alchemy'").unwrap()),
         ..Config::default()
     };
-    assert!(config_path(&WithPath::new(Config::default(), path.clone()))
+    assert!(provider_args(&WithPath::new(Config::default(), path.clone()))
         .unwrap()
         .is_none());
-    assert!(config_path(&WithPath::new(historical(), path.clone())).is_err());
+    assert!(provider_args(&WithPath::new(historical(), path.clone())).is_err());
     std::fs::write(&path, "[historical]\nprovider = 'alchemy'\n").unwrap();
-    let selected = config_path(&WithPath::new(historical(), path.clone()))
+    let selected = provider_args(&WithPath::new(historical(), path.clone()))
         .unwrap()
         .unwrap();
-    assert_eq!(selected, path.canonicalize().unwrap());
+    assert_eq!(selected, vec!["--historical-config".to_string(), path.canonicalize().unwrap().display().to_string()]);
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn plan_carries_rent_checks_only_for_images_funded_as_rent_exempt() {
         root: root.path(),
         suite: root.path(),
         args: strings(&["start", "--no-deploy"]),
-        provider_config: &root.path().join("Anchor.toml"),
+        provider: vec!["--historical-config".into(), root.path().join("Anchor.toml").display().to_string()],
         wallet: "/w/id.json",
         idl_directory: &root.path().join("target/idl"),
         generated: &generated,
@@ -471,4 +471,24 @@ fn suite_directories_are_new_and_never_reused() {
     let second = owned_directory(root.path()).unwrap();
     assert_ne!(first, second);
     assert!(first.is_dir() && second.is_dir());
+}
+
+#[test]
+fn keyless_txlab_selects_the_builtin_without_forwarding_anchor_toml() {
+    let path = PathBuf::from("/w/Anchor.toml");
+    let config = Config {
+        historical: Some(toml::from_str("provider = 'txlab'").unwrap()),
+        ..Config::default()
+    };
+    let config = WithPath::new(config, path.clone());
+    assert_eq!(
+        provider_args(&config).unwrap().unwrap(),
+        strings(&["--historical-provider", "txlab"]),
+    );
+    let keyed_table = "provider = 'txlab'\n[providers.txlab]\nadapter = 'alchemy'\nkey_env = 'API_ALCHEMY'";
+    let config = Config {
+        historical: Some(toml::from_str(keyed_table).unwrap()),
+        ..Config::default()
+    };
+    assert!(provider_args(&WithPath::new(config, path)).is_err());
 }

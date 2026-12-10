@@ -179,3 +179,18 @@ fn node_matrix_keeps_normal_test_runners_and_chooses_the_boundary_in_code() {
         }
     }
 }
+
+#[test]
+fn historical_helpers_use_independent_rpc_websocket_and_studio_ports() {
+    let node = include_str!("historical_fork.js");
+    let rust = include_str!("historical_fork.rs.txt");
+    assert!(node.contains("[port, wsPort, studioPort]"));
+    assert!(node.contains(r#""--ws-port", String(wsPort)"#));
+    assert!(node.contains("ws://${host}:${wsPort}"));
+    assert!(rust.contains("(port, ws_port, studio)"));
+    assert!(rust.contains(r#""--ws-port".into(), ws_port.to_string()"#));
+    assert!(rust.contains("ws://{host}:{ws_port}"));
+    for helper in [node, rust] {
+        assert!(!helper.contains("port + 1"));
+    }
+}

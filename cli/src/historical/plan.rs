@@ -145,7 +145,7 @@ pub(super) struct Inputs<'a> {
     pub(super) root: &'a Path,
     pub(super) suite: &'a Path,
     pub(super) args: Vec<String>,
-    pub(super) provider_config: &'a Path,
+    pub(super) provider: Vec<String>,
     pub(super) wallet: &'a str,
     pub(super) idl_directory: &'a Path,
     pub(super) generated: &'a [GeneratedAccount],
@@ -176,8 +176,7 @@ fn rent_checks(generated: &[GeneratedAccount]) -> Result<Vec<Value>> {
 
 pub(super) fn document(inputs: Inputs) -> Result<Value> {
     let mut args = inputs.args;
-    args.push("--historical-config".into());
-    args.push(inputs.provider_config.display().to_string());
+    args.extend(inputs.provider);
     let host = inputs
         .surfpool_config
         .as_ref()
