@@ -1,3 +1,13 @@
+# Anchor with SVM Replay
+
+Generate historical Anchor tests that run against isolated Surfpool validators at a chosen point in Solana mainnet history.
+
+This is an independent fork of [upstream Anchor](https://github.com/otter-sec/anchor). The instructions below the divider describe upstream.
+
+**[Download 1.2.2+svm-replay](https://github.com/xternet/anchor/releases/tag/v1.2.2-svm-replay)** · [Install and run a historical test](SVM-REPLAY.md) · [Build source](https://github.com/xternet/anchor/commit/dee6faa6b7eb8a71fe1c894182290138cfddf824)
+
+---
+
 <div align="center">
   <img height="170x" src="https://pbs.twimg.com/media/FVUVaO9XEAAulvK?format=png&name=small" />
 
